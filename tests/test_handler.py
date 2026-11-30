@@ -1143,30 +1143,28 @@ class TestMessengerService:
         assert mock_save.call_count == 2
         mock_reply.assert_called_once_with("u1", "hello", "messenger")
 
-    @patch("services.messenger_service.send_messenger_message")
+    @pytest.mark.parametrize("text, company, skip", [
+        ("move size: storage", None, True),
+        ("Are you moving within the state or out of state?: Out of state", {"name": "GH", "phone": "1"}, True),
+        ("Are you moving within the state or out of state?: Within the state", {"name": "GH", "phone": "1"}, True),
+        ("Are you moving within the state or out of state?: Out of state", {"name": "GH"}, False),
+        ("just chatting", {"name": "GH", "phone": "1"}, False),
+    ])
+    @patch("meta_api.send_messenger_message")
+    @patch("services.messenger_service.run_pipeline")
     @patch("services.messenger_service.chat_reply", return_value="AI reply")
     @patch("services.messenger_service.save_message")
-    def test_pattern_reply_sends_to_client(self, mock_save, mock_reply, mock_send):
+    def test_lead_form_answers_get_no_reply_and_skip_followups(self, mock_save, mock_reply, mock_pipeline, mock_send,
+                                                               text, company, skip):
         from services.messenger_service import handle_user_message
-        with patch.dict(os.environ, {"APP_ENV": "prod"}):
-            handle_user_message(self._make_messaging(text="move size: storage"), {"id": "p1"})
-        # Pattern reply MUST be sent to the client
-        mock_send.assert_called_once()
-        sent_text = mock_send.call_args[0][1]
-        assert "storage unit" in sent_text
-
-    @patch("services.messenger_service.send_messenger_message")
-    @patch("services.messenger_service.chat_reply", return_value="AI reply")
-    @patch("services.messenger_service.save_message")
-    def test_dev_pattern_reply_is_not_sent(self, mock_save, mock_reply, mock_send):
-        from services.messenger_service import handle_user_message
-
-        with patch.dict(os.environ, {"APP_ENV": "dev"}):
-            handle_user_message(self._make_messaging(text="move size: storage"), {"id": "p1"})
-
+        with patch.dict(os.environ, {"APP_ENV": "prod"}), \
+                patch("services.messenger_service.get_company", return_value=company):
+            handle_user_message(self._make_messaging(text=text), {"id": "p1"})
+        # The welcome message is the CRM's: nothing goes to the client from here.
         mock_send.assert_not_called()
+        assert mock_pipeline.call_args[0][1]["skip_followup"] is skip
 
-    @patch("services.messenger_service.send_messenger_message")
+    @patch("meta_api.send_messenger_message")
     @patch("services.messenger_service.chat_reply", return_value="AI reply")
     @patch("services.messenger_service.save_message")
     def test_ai_reply_not_sent_to_client(self, mock_save, mock_reply, mock_send):
