@@ -322,6 +322,9 @@ class TestLeadPollService:
         {
             "id": "L50",
             "created_time": "2026-03-08T10:00:00+0000",
+            "campaign_name": "TTVL Campaign - south east",
+            "adset_name": "SE adset",
+            "ad_name": "SE ad",
             "field_data": [
                 {"name": "full_name", "values": ["Jane Doe"]},
                 {"name": "email", "values": ["jane@example.com"]},
@@ -341,6 +344,9 @@ class TestLeadPollService:
         saved_item = mock_save.call_args_list[0][0][0]
         assert saved_item["leadgen_id"] == "L50"
         assert saved_item["full_name"] == "Jane Doe"
+        assert saved_item["campaign"] == "TTVL Campaign - south east"
+        assert saved_item["adset"] == "SE adset"
+        assert saved_item["ad"] == "SE ad"
         assert saved_item["source"] == "poll"
 
     @patch("lead_poll_service.lead_exists_by_leadgen_id", return_value=True)
@@ -520,6 +526,30 @@ class TestLeadPipeline:
         run_pipeline("new_lead", lead)
         mock_create.assert_called_once()  # out-of-area leads also go to SmartMoving
         mock_hm.assert_not_called()
+
+    @patch("pipeline.actions.send_to_granot.send_lead", return_value="OK")
+    @patch("pipeline.actions.smartmoving.create_lead", return_value='"ok"')
+    def test_top_tier_south_east_campaign_goes_to_granot(self, mock_create, mock_granot):
+        from pipeline import run_pipeline
+        lead = {"leadgen_id": "L1", "full_name": "Test", "phone_number": "5551234567",
+                "smartmoving_branch_id": "branch-tt", "granot_api_id": "g1", "granot_mover_ref": "m1",
+                "company_name": "Top Tier", "page_id": "1194752063710686",
+                "campaign": "TTVL Campaign - South East"}
+        run_pipeline("new_lead", lead)
+        mock_granot.assert_called_once()
+        mock_create.assert_not_called()
+
+    @patch("pipeline.actions.send_to_granot.send_lead", return_value="OK")
+    @patch("pipeline.actions.smartmoving.create_lead", return_value='"ok"')
+    def test_top_tier_main_campaign_goes_to_smartmoving(self, mock_create, mock_granot):
+        from pipeline import run_pipeline
+        lead = {"leadgen_id": "L1", "full_name": "Test", "phone_number": "5551234567",
+                "smartmoving_branch_id": "branch-tt", "granot_api_id": "g1", "granot_mover_ref": "m1",
+                "company_name": "Top Tier", "page_id": "1194752063710686",
+                "campaign": "TTVL Campaign"}
+        run_pipeline("new_lead", lead)
+        mock_create.assert_called_once()
+        mock_granot.assert_not_called()
 
     @patch("pipeline.actions.smartmoving.create_lead", side_effect=Exception("API down"))
     def test_run_pipeline_handles_error(self, mock_create):
