@@ -51,6 +51,7 @@ def _remap_fields(data: dict) -> dict:
 _SKIP_NORMALIZE = frozenset({
     "leadgen_id", "page_id", "form_id", "email", "source",
     "phone_number", "inbox_url", "created_time",
+    "campaign", "adset", "ad",
 })
 
 
@@ -71,8 +72,27 @@ def _scope_in_service_area(data: dict) -> dict:
     
 
 
+# Per-page campaign routing: {page_id: {campaign name (lowercase): crm}}.
+# Campaigns not listed here fall through to the company's default CRM.
+_CAMPAIGN_CRM: dict[str, dict[str, str]] = {
+    "1194752063710686": {  # Top Tier (TTVL)
+        "ttvl campaign - south east": "granot",
+    },
+}
+
+
+def _campaign_crm(data: dict) -> str:
+    """Return the CRM forced by the lead's campaign, or '' for the company default."""
+    page_id = str(data.get("page_id") or "")
+    campaign = " ".join(str(data.get("campaign") or "").lower().split())
+    return _CAMPAIGN_CRM.get(page_id, {}).get(campaign, "")
+
+
 def _send_to_crm_by_company(data: dict) -> dict:
-    """Route to SmartMoving or Granot based on company configuration."""
+    """Route to SmartMoving or Granot by campaign, else by company configuration."""
+    if _campaign_crm(data) == "granot":
+        print(f"CRM routing: campaign {data.get('campaign')!r} → Granot for company={data.get('company_name')}")
+        return send_to_granot(data)
     if data.get("smartmoving_branch_id"):
         return send_to_smartmoving_by_branch(data)
     if data.get("granot_api_id") and data.get("granot_mover_ref"):

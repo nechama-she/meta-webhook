@@ -289,11 +289,17 @@ def get_leadgen_forms(page_id: str, page_name: str = "") -> list[dict]:
     return forms
 
 
-def _fetch_form_leads(form_id: str, filtering: str, token: str) -> list[dict]:
+# Basic lead fields, and the same plus the ad attribution (empty for organic leads).
+_BASE_LEAD_FIELDS = "id,created_time,field_data"
+_LEAD_FIELDS = _BASE_LEAD_FIELDS + ",campaign_id,campaign_name,adset_name,ad_name"
+
+
+def _fetch_form_leads(form_id: str, filtering: str, token: str, fields: str = _LEAD_FIELDS) -> list[dict]:
     leads: list[dict] = []
     url = (
         f"https://graph.facebook.com/v18.0/{form_id}/leads"
         f"?filtering={urllib.parse.quote(filtering)}"
+        f"&fields={fields}"
         f"&access_token={token}"
     )
     while url:
@@ -330,7 +336,13 @@ def get_form_leads(form_id: str, page_id: str, since_timestamp: int, until_times
         else:
             body = exc.read().decode("utf-8", "ignore")
             print(f"Error fetching leads from form {form_id}: HTTP {exc.code} {body}")
-            return []
+            # Facebook may refuse the campaign/adset/ad fields: retry without them.
+            try:
+                leads = _fetch_form_leads(form_id, filtering, token, fields=_BASE_LEAD_FIELDS)
+                print(f"Fetched leads from form {form_id} without campaign fields")
+            except Exception as exc2:
+                print(f"Error fetching leads from form {form_id} (basic fields): {repr(exc2)}")
+                return []
     except Exception as exc:
         print(f"Error fetching leads from form {form_id}: {repr(exc)}")
         return []
