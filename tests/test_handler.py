@@ -322,6 +322,9 @@ class TestLeadPollService:
         {
             "id": "L50",
             "created_time": "2026-03-08T10:00:00+0000",
+            "campaign_name": "TTVL Campaign - south east",
+            "adset_name": "SE adset",
+            "ad_name": "SE ad",
             "field_data": [
                 {"name": "full_name", "values": ["Jane Doe"]},
                 {"name": "email", "values": ["jane@example.com"]},
@@ -341,6 +344,9 @@ class TestLeadPollService:
         saved_item = mock_save.call_args_list[0][0][0]
         assert saved_item["leadgen_id"] == "L50"
         assert saved_item["full_name"] == "Jane Doe"
+        assert saved_item["campaign"] == "TTVL Campaign - south east"
+        assert saved_item["adset"] == "SE adset"
+        assert saved_item["ad"] == "SE ad"
         assert saved_item["source"] == "poll"
 
     @patch("lead_poll_service.lead_exists_by_leadgen_id", return_value=True)
@@ -520,6 +526,30 @@ class TestLeadPipeline:
         run_pipeline("new_lead", lead)
         mock_create.assert_called_once()  # out-of-area leads also go to SmartMoving
         mock_hm.assert_not_called()
+
+    @patch("pipeline.actions.send_to_granot.send_lead", return_value="OK")
+    @patch("pipeline.actions.smartmoving.create_lead", return_value='"ok"')
+    def test_top_tier_south_east_campaign_goes_to_granot(self, mock_create, mock_granot):
+        from pipeline import run_pipeline
+        lead = {"leadgen_id": "L1", "full_name": "Test", "phone_number": "5551234567",
+                "smartmoving_branch_id": "branch-tt", "granot_api_id": "g1", "granot_mover_ref": "m1",
+                "company_name": "Top Tier", "page_id": "1194752063710686",
+                "campaign": "TTVL Campaign - South East"}
+        run_pipeline("new_lead", lead)
+        mock_granot.assert_called_once()
+        mock_create.assert_not_called()
+
+    @patch("pipeline.actions.send_to_granot.send_lead", return_value="OK")
+    @patch("pipeline.actions.smartmoving.create_lead", return_value='"ok"')
+    def test_top_tier_main_campaign_goes_to_smartmoving(self, mock_create, mock_granot):
+        from pipeline import run_pipeline
+        lead = {"leadgen_id": "L1", "full_name": "Test", "phone_number": "5551234567",
+                "smartmoving_branch_id": "branch-tt", "granot_api_id": "g1", "granot_mover_ref": "m1",
+                "company_name": "Top Tier", "page_id": "1194752063710686",
+                "campaign": "TTVL Campaign"}
+        run_pipeline("new_lead", lead)
+        mock_create.assert_called_once()
+        mock_granot.assert_not_called()
 
     @patch("pipeline.actions.smartmoving.create_lead", side_effect=Exception("API down"))
     def test_run_pipeline_handles_error(self, mock_create):
@@ -1143,30 +1173,28 @@ class TestMessengerService:
         assert mock_save.call_count == 2
         mock_reply.assert_called_once_with("u1", "hello", "messenger")
 
-    @patch("services.messenger_service.send_messenger_message")
+    @pytest.mark.parametrize("text, company, skip", [
+        ("move size: storage", None, True),
+        ("Are you moving within the state or out of state?: Out of state", {"name": "GH", "phone": "1"}, True),
+        ("Are you moving within the state or out of state?: Within the state", {"name": "GH", "phone": "1"}, True),
+        ("Are you moving within the state or out of state?: Out of state", {"name": "GH"}, False),
+        ("just chatting", {"name": "GH", "phone": "1"}, False),
+    ])
+    @patch("meta_api.send_messenger_message")
+    @patch("services.messenger_service.run_pipeline")
     @patch("services.messenger_service.chat_reply", return_value="AI reply")
     @patch("services.messenger_service.save_message")
-    def test_pattern_reply_sends_to_client(self, mock_save, mock_reply, mock_send):
+    def test_lead_form_answers_get_no_reply_and_skip_followups(self, mock_save, mock_reply, mock_pipeline, mock_send,
+                                                               text, company, skip):
         from services.messenger_service import handle_user_message
-        with patch.dict(os.environ, {"APP_ENV": "prod"}):
-            handle_user_message(self._make_messaging(text="move size: storage"), {"id": "p1"})
-        # Pattern reply MUST be sent to the client
-        mock_send.assert_called_once()
-        sent_text = mock_send.call_args[0][1]
-        assert "storage unit" in sent_text
-
-    @patch("services.messenger_service.send_messenger_message")
-    @patch("services.messenger_service.chat_reply", return_value="AI reply")
-    @patch("services.messenger_service.save_message")
-    def test_dev_pattern_reply_is_not_sent(self, mock_save, mock_reply, mock_send):
-        from services.messenger_service import handle_user_message
-
-        with patch.dict(os.environ, {"APP_ENV": "dev"}):
-            handle_user_message(self._make_messaging(text="move size: storage"), {"id": "p1"})
-
+        with patch.dict(os.environ, {"APP_ENV": "prod"}), \
+                patch("services.messenger_service.get_company", return_value=company):
+            handle_user_message(self._make_messaging(text=text), {"id": "p1"})
+        # The welcome message is the CRM's: nothing goes to the client from here.
         mock_send.assert_not_called()
+        assert mock_pipeline.call_args[0][1]["skip_followup"] is skip
 
-    @patch("services.messenger_service.send_messenger_message")
+    @patch("meta_api.send_messenger_message")
     @patch("services.messenger_service.chat_reply", return_value="AI reply")
     @patch("services.messenger_service.save_message")
     def test_ai_reply_not_sent_to_client(self, mock_save, mock_reply, mock_send):
