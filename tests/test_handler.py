@@ -512,9 +512,19 @@ class TestLeadPipeline:
     def test_in_service_area_runs_smartmoving(self, mock_create):
         from pipeline import run_pipeline
         lead = {"leadgen_id": "L1", "full_name": "Test", "phone_number": "5551234567",
-            "pickup_zip": "10001", "smartmoving_branch_id": "branch-1", "company_name": "TestCo", "page_id": "101598038182773"}  # not in NC/SC/GA/FL/TN → in_service_area=True
+            "pickup_zip": "10001", "smartmoving_branch_id": "branch-1", "company_name": "TestCo", "page_id": "p-testco"}
         run_pipeline("new_lead", lead)
         mock_create.assert_called_once()
+
+    @patch("pipeline.actions.send_to_granot.send_lead", return_value="OK")
+    @patch("pipeline.actions.smartmoving.create_lead", return_value='"ok"')
+    def test_gorilla_skips_smartmoving(self, mock_create, mock_granot):
+        from pipeline import run_pipeline
+        lead = {"leadgen_id": "L1", "full_name": "Test", "phone_number": "5551234567",
+            "pickup_zip": "10001", "smartmoving_branch_id": "branch-1", "company_name": "Gorilla", "page_id": "101598038182773"}
+        run_pipeline("new_lead", lead)
+        mock_create.assert_not_called()
+        mock_granot.assert_not_called()
 
     @patch("pipeline.actions.log_to_borat_sheet.append_row", return_value=True)
     @patch("pipeline.actions.send_to_granot.send_lead", return_value="OK")
@@ -524,7 +534,7 @@ class TestLeadPipeline:
         lead = {"leadgen_id": "L1", "full_name": "Test", "phone_number": "5551234567",
                 "pickup_zip": "33028", "smartmoving_branch_id": "branch-1", "company_name": "Gorilla", "page_id": "101598038182773"}  # FL → in_service_area=False
         run_pipeline("new_lead", lead)
-        mock_create.assert_called_once()  # out-of-area leads also go to SmartMoving
+        mock_create.assert_not_called()  # Gorilla no longer goes to SmartMoving
         mock_hm.assert_not_called()
 
     @patch("pipeline.actions.send_to_granot.send_lead", return_value="OK")
@@ -780,7 +790,7 @@ class TestSendToGranot:
                 "pickup_zip": "33028", "delivery_zip": "10001", "smartmoving_branch_id": "branch-1", "company_name": "Gorilla", "page_id": "101598038182773"}  # FL → not in service
         result = run_pipeline("new_lead", lead)
         mock_hm.assert_not_called()
-        mock_sm.assert_called_once()  # out-of-area leads also go to SmartMoving
+        mock_sm.assert_not_called()  # Gorilla no longer goes to SmartMoving
         assert "granot_ok" not in result
         mock_sheet.assert_not_called()
 
