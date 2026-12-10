@@ -8,7 +8,7 @@ from pipeline.actions.send_to_granot import send_to_granot
 from pipeline.actions.send_to_moving_crm import send_to_moving_crm
 from pipeline.actions.smartmoving import send_to_smartmoving, send_to_smartmoving_by_branch
 
-# Gorilla Haulers - the only company that can send to main SmartMoving branch
+# Gorilla Haulers - no longer sent to SmartMoving (still goes to our CRM)
 _GORILLA_PAGE_ID = "101598038182773"
 
 # Default field remapping applied to all companies.
@@ -93,6 +93,9 @@ def _send_to_crm_by_company(data: dict) -> dict:
     if _campaign_crm(data) == "granot":
         print(f"CRM routing: campaign {data.get('campaign')!r} → Granot for company={data.get('company_name')}")
         return send_to_granot(data)
+    if str(data.get("page_id") or "") == _GORILLA_PAGE_ID:
+        print("CRM routing: Gorilla Haulers no longer sends to SmartMoving, skipping")
+        return data
     if data.get("smartmoving_branch_id"):
         return send_to_smartmoving_by_branch(data)
     if data.get("granot_api_id") and data.get("granot_mover_ref"):
