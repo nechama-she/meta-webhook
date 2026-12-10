@@ -142,7 +142,8 @@ def handle_user_message(messaging: dict, entry: dict, platform: str = "messenger
 
     company = get_company(page_id)
     company_id = (company or {}).get("id")
-    lead_id, chat_enabled = get_facebook_lead(sender_id, company_id)
+    lead_id, chat_enabled = get_facebook_lead(sender_id, company_id, page_id, platform)
+    print(f"Lead lookup: lead_id={lead_id} chat_enabled={chat_enabled}")
     # 1b. Cache sender contact info for leadgen lookup
     _cache_sender_info(sender_id, text)
 

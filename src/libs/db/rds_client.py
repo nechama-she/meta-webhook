@@ -107,20 +107,32 @@ def lead_exists_by_leadgen_id(leadgen_id: str) -> bool:
         return False
 
 
+_FACEBOOK_LEAD_SQL = (
+    "SELECT id, messenger_chat_enabled FROM ("
+    " SELECT l.id, l.messenger_chat_enabled, 0 AS priority FROM communication_associations a"
+    " JOIN leads l ON l.id = a.lead_id"
+    " WHERE a.channel = %s AND a.client_identifier = %s AND a.company_identifier = %s"
+    " UNION ALL"
+    " SELECT id, messenger_chat_enabled, 1 FROM leads WHERE facebook_user_id = %s AND company_id = %s"
+    ") matches ORDER BY priority LIMIT 1"
+)
+
+
 def get_facebook_lead(
-    facebook_user_id: str, company_id: str | None
+    facebook_user_id: str, company_id: str | None, page_id: str = "", channel: str = "messenger"
 ) -> tuple[str | None, bool]:
-    """Look up a lead by Facebook user and company, without fallback: (lead id, its Messenger chat switch).
-    Without a lead the chat stays on."""
-    if not company_id:
-        print("RDS Facebook lead lookup skipped: company_id is required")
+    """Look up the lead of a Messenger/Instagram chat: (lead id, its Messenger chat switch).
+    A chat connected in the CRM (communication_associations, by channel, user and page) comes first, as in the CRM;
+    then the lead with this Facebook user id in the company. Without a lead the chat stays on."""
+    if not company_id and not page_id:
+        print("RDS Facebook lead lookup skipped: company_id or page_id is required")
         return None, True
     try:
         conn = _get_connection()
         with conn.cursor() as cur:
             cur.execute(
-                "SELECT id, messenger_chat_enabled FROM leads WHERE facebook_user_id = %s AND company_id = %s LIMIT 1",
-                (facebook_user_id, company_id),
+                _FACEBOOK_LEAD_SQL,
+                (channel, str(facebook_user_id).strip(), str(page_id or "").strip(), facebook_user_id, company_id),
             )
             row = cur.fetchone()
             return (str(row[0]), row[1] is not False) if row else (None, True)
