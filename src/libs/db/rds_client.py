@@ -107,27 +107,28 @@ def lead_exists_by_leadgen_id(leadgen_id: str) -> bool:
         return False
 
 
-def get_lead_id_by_facebook_user_id(
+def get_facebook_lead(
     facebook_user_id: str, company_id: str | None
-) -> str | None:
-    """Look up a lead by Facebook user and company, without fallback."""
+) -> tuple[str | None, bool]:
+    """Look up a lead by Facebook user and company, without fallback: (lead id, its Messenger chat switch).
+    Without a lead the chat stays on."""
     if not company_id:
         print("RDS Facebook lead lookup skipped: company_id is required")
-        return None
+        return None, True
     try:
         conn = _get_connection()
         with conn.cursor() as cur:
             cur.execute(
-                "SELECT id FROM leads WHERE facebook_user_id = %s AND company_id = %s LIMIT 1",
+                "SELECT id, messenger_chat_enabled FROM leads WHERE facebook_user_id = %s AND company_id = %s LIMIT 1",
                 (facebook_user_id, company_id),
             )
             row = cur.fetchone()
-            return str(row[0]) if row else None
+            return (str(row[0]), row[1] is not False) if row else (None, True)
     except Exception as exc:
         print(f"RDS lead_id lookup error: {repr(exc)}")
         global _conn
         _conn = None
-        return None
+        return None, True
 
 
 def get_lead_id_by_phone(phone: str, company_id: str | None) -> str | None:
