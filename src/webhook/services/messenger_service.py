@@ -6,7 +6,7 @@ import uuid
 from ai import chat_reply
 from crm.moving_crm import get_company
 from db import try_claim_dedupe_key, save_sender_info
-from db.rds_client import get_lead_id_by_facebook_user_id
+from db.rds_client import get_facebook_lead
 from pipeline import run_pipeline
 from services.conversation_service import save_message
 
@@ -142,7 +142,8 @@ def handle_user_message(messaging: dict, entry: dict, platform: str = "messenger
 
     company = get_company(page_id)
     company_id = (company or {}).get("id")
-    lead_id = get_lead_id_by_facebook_user_id(sender_id, company_id)
+    lead_id, chat_enabled = get_facebook_lead(sender_id, company_id, page_id, platform)
+    print(f"Lead lookup: lead_id={lead_id} chat_enabled={chat_enabled}")
     # 1b. Cache sender contact info for leadgen lookup
     _cache_sender_info(sender_id, text)
 
@@ -158,7 +159,10 @@ def handle_user_message(messaging: dict, entry: dict, platform: str = "messenger
         },
     )
 
-    # 3. Call chat API (dry run – save reply but don't send to client)
+    # 3. Call chat API (dry run – save reply but don't send to client), unless the lead's chat switch is off in the CRM
+    if platform == "messenger" and not chat_enabled:
+        print(f"Chat API skipped: Messenger chat is off for lead {lead_id}")
+        return
     print("Step 3: Calling chat API...")
     chat_user_id = f"{lead_id}_{sender_id}" if lead_id else sender_id
     answer = chat_reply(chat_user_id, text, "messenger")

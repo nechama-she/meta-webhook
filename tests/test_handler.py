@@ -1214,6 +1214,19 @@ class TestMessengerService:
         mock_send.assert_not_called()
         assert mock_save.call_count == 2
 
+    @pytest.mark.parametrize("platform, chat_called", [("messenger", False), ("instagram", True)])
+    @patch("services.messenger_service.run_pipeline")
+    @patch("services.messenger_service.get_facebook_lead", return_value=("lead-1", False))
+    @patch("services.messenger_service.chat_reply", return_value="AI reply")
+    @patch("services.messenger_service.save_message")
+    def test_messenger_chat_switch_off_skips_chat(self, mock_save, mock_reply, mock_lead, mock_pipeline,
+                                                 platform, chat_called):
+        from services.messenger_service import handle_user_message
+        handle_user_message(self._make_messaging(), {"id": "p1"}, platform=platform)
+        assert mock_reply.called is chat_called
+        # The customer's message is saved either way; the chat's answer only when the chat ran.
+        assert mock_save.call_count == (2 if chat_called else 1)
+
     @patch("services.messenger_service.save_message")
     def test_empty_message_skipped(self, mock_save):
         from services.messenger_service import handle_user_message
@@ -1454,17 +1467,32 @@ class TestLeadIdLookup:
         mock_connection.assert_not_called()
 
     @patch("db.rds_client._get_connection")
-    def test_facebook_lookup_matches_within_company(self, mock_connection):
-        from db.rds_client import get_lead_id_by_facebook_user_id
+    def test_facebook_lookup_checks_crm_connection_then_company_lead(self, mock_connection):
+        from db.rds_client import get_facebook_lead, _FACEBOOK_LEAD_SQL
 
         cursor = mock_connection.return_value.cursor.return_value.__enter__.return_value
-        cursor.fetchone.return_value = ("lead-2",)
+        cursor.fetchone.return_value = ("lead-2", False)
 
-        assert get_lead_id_by_facebook_user_id("meta-user-1", "company-1") == "lead-2"
+        assert get_facebook_lead("meta-user-1", "company-1", "page-1", "messenger") == ("lead-2", False)
         cursor.execute.assert_called_once_with(
-            "SELECT id FROM leads WHERE facebook_user_id = %s AND company_id = %s LIMIT 1",
-            ("meta-user-1", "company-1"),
-        )
+            _FACEBOOK_LEAD_SQL, ("messenger", "meta-user-1", "page-1", "meta-user-1", "company-1"))
+        # The chat connected with "Connect Messenger" (communication_associations) wins over the lead's Facebook id.
+        assert _FACEBOOK_LEAD_SQL.index("communication_associations") < _FACEBOOK_LEAD_SQL.index("facebook_user_id")
+        assert "ORDER BY priority LIMIT 1" in _FACEBOOK_LEAD_SQL
+
+    @patch("db.rds_client._get_connection")
+    def test_facebook_lookup_needs_company_or_page(self, mock_connection):
+        from db.rds_client import get_facebook_lead
+
+        assert get_facebook_lead("meta-user-1", None) == (None, True)
+        mock_connection.assert_not_called()
+
+    @patch("db.rds_client._get_connection")
+    def test_facebook_lookup_without_lead_keeps_chat_on(self, mock_connection):
+        from db.rds_client import get_facebook_lead
+
+        mock_connection.return_value.cursor.return_value.__enter__.return_value.fetchone.return_value = None
+        assert get_facebook_lead("meta-user-1", "company-1") == (None, True)
 
 
 # ═══════════════════════════════════════════════════════════════════════
