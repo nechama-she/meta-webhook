@@ -107,40 +107,54 @@ def lead_exists_by_leadgen_id(leadgen_id: str) -> bool:
         return False
 
 
+# The lead of the chat (the CRM connection first, then the lead's Messenger or Instagram id) and whether the chat answers it. The chat
+# answers only when every Messenger chat switch set in the CRM is on: the system's, the company's, the lead's rep's (or,
+# for a lead with no rep, the unassigned leads' switch) and the lead's. A missing switch counts as on. No lead, or a lead
+# created before 2026-12-11 10:30 Eastern, never gets it.
 _FACEBOOK_LEAD_SQL = (
-    "SELECT id, messenger_chat_enabled FROM ("
-    " SELECT l.id, l.messenger_chat_enabled, 0 AS priority FROM communication_associations a"
-    " JOIN leads l ON l.id = a.lead_id"
-    " WHERE a.channel = %s AND a.client_identifier = %s AND a.company_identifier = %s"
-    " UNION ALL"
-    " SELECT id, messenger_chat_enabled, 1 FROM leads WHERE facebook_user_id = %s AND company_id = %s"
-    ") matches ORDER BY priority LIMIT 1"
+    "SELECT m.id,"
+    " COALESCE((SELECT value FROM app_settings WHERE key = 'messenger_chat.system'), '') <> 'false'"
+    " AND COALESCE((SELECT c.messenger_chat_enabled FROM companies c WHERE c.id = COALESCE(%s, m.company_id)), TRUE)"
+    " AND CASE"
+    "  WHEN m.assigned_to IS NULL"
+    "   THEN COALESCE((SELECT value FROM app_settings WHERE key = 'messenger_chat.unassigned'), '') <> 'false'"
+    "  ELSE COALESCE((SELECT u.messenger_chat_enabled FROM users u WHERE u.id = m.assigned_to), TRUE)"
+    " END"
+    " AND COALESCE(m.messenger_chat_enabled, TRUE)"
+    " AND COALESCE(m.created_at >= TIMESTAMPTZ '2026-12-11 10:30 America/New_York', FALSE)"
+    " FROM ("
+    "  SELECT l.id, l.company_id, l.assigned_to, l.messenger_chat_enabled, l.created_at, 0 AS priority"
+    "  FROM communication_associations a JOIN leads l ON l.id = a.lead_id"
+    "  WHERE a.channel = %s AND a.client_identifier = %s AND a.company_identifier = %s"
+    "  UNION ALL"
+    "  SELECT id, company_id, assigned_to, messenger_chat_enabled, created_at, 1 FROM leads"
+    "  WHERE %s IN (facebook_user_id, instagram_user_id) AND company_id = %s"
+    " ) m ORDER BY m.priority LIMIT 1"
 )
 
 
 def get_facebook_lead(
     facebook_user_id: str, company_id: str | None, page_id: str = "", channel: str = "messenger"
 ) -> tuple[str | None, bool]:
-    """Look up the lead of a Messenger/Instagram chat: (lead id, its Messenger chat switch).
+    """Look up the lead of a Messenger/Instagram chat: (lead id, whether the chat answers it).
     A chat connected in the CRM (communication_associations, by channel, user and page) comes first, as in the CRM;
-    then the lead with this Facebook user id in the company. Without a lead the chat stays on."""
-    if not company_id and not page_id:
-        print("RDS Facebook lead lookup skipped: company_id or page_id is required")
-        return None, True
+    then the lead with this Messenger or Instagram id in the company. The chat answers only when the system, company, rep (or
+    unassigned leads) and lead switches are all on, never without a lead (its replies come back empty)."""
     try:
         conn = _get_connection()
         with conn.cursor() as cur:
             cur.execute(
                 _FACEBOOK_LEAD_SQL,
-                (channel, str(facebook_user_id).strip(), str(page_id or "").strip(), facebook_user_id, company_id),
+                (company_id or None, channel, str(facebook_user_id).strip(), str(page_id or "").strip(),
+                 facebook_user_id, company_id),
             )
             row = cur.fetchone()
-            return (str(row[0]), row[1] is not False) if row else (None, True)
+            return (str(row[0]), row[1] is True) if row else (None, False)
     except Exception as exc:
         print(f"RDS lead_id lookup error: {repr(exc)}")
         global _conn
         _conn = None
-        return None, True
+        return None, False
 
 
 def get_lead_id_by_phone(phone: str, company_id: str | None) -> str | None:

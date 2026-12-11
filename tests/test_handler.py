@@ -1174,14 +1174,15 @@ class TestMessengerService:
         assert mock_save.call_args[1]["role"] == "sales"
         assert mock_save.call_args[1]["user_id"] == "u1"
 
+    @patch("services.messenger_service.get_facebook_lead", return_value=("lead-1", True))
     @patch("services.messenger_service.chat_reply", return_value="AI reply")
     @patch("services.messenger_service.save_message")
-    def test_user_message_generates_reply_and_saves(self, mock_save, mock_reply):
+    def test_user_message_generates_reply_and_saves(self, mock_save, mock_reply, mock_lead):
         from services.messenger_service import handle_user_message
         handle_user_message(self._make_messaging(), {"id": "p1"})
         # Saves user message + AI answer = 2 calls
         assert mock_save.call_count == 2
-        mock_reply.assert_called_once_with("u1", "hello", "messenger")
+        mock_reply.assert_called_once_with("lead-1_u1", "hello", "messenger")
 
     @pytest.mark.parametrize("text, company, skip", [
         ("move size: storage", None, True),
@@ -1204,25 +1205,28 @@ class TestMessengerService:
         mock_send.assert_not_called()
         assert mock_pipeline.call_args[0][1]["skip_followup"] is skip
 
+    @patch("services.messenger_service.get_facebook_lead", return_value=("lead-1", True))
     @patch("meta_api.send_messenger_message")
     @patch("services.messenger_service.chat_reply", return_value="AI reply")
     @patch("services.messenger_service.save_message")
-    def test_ai_reply_not_sent_to_client(self, mock_save, mock_reply, mock_send):
+    def test_ai_reply_not_sent_to_client(self, mock_save, mock_reply, mock_send, mock_lead):
         from services.messenger_service import handle_user_message
         handle_user_message(self._make_messaging(text="just chatting"), {"id": "p1"})
         # AI reply saved but NOT sent to client
         mock_send.assert_not_called()
         assert mock_save.call_count == 2
 
-    @pytest.mark.parametrize("platform, chat_called", [("messenger", False), ("instagram", True)])
+    @pytest.mark.parametrize("platform", ["messenger", "instagram"])
+    @pytest.mark.parametrize("lead, chat_called", [(("lead-1", True), True), (("lead-1", False), False),
+                                                   ((None, False), False)])
     @patch("services.messenger_service.run_pipeline")
-    @patch("services.messenger_service.get_facebook_lead", return_value=("lead-1", False))
     @patch("services.messenger_service.chat_reply", return_value="AI reply")
     @patch("services.messenger_service.save_message")
-    def test_messenger_chat_switch_off_skips_chat(self, mock_save, mock_reply, mock_lead, mock_pipeline,
-                                                 platform, chat_called):
+    def test_chat_switch_works_the_same_on_messenger_and_instagram(self, mock_save, mock_reply, mock_pipeline,
+                                                                   lead, chat_called, platform):
         from services.messenger_service import handle_user_message
-        handle_user_message(self._make_messaging(), {"id": "p1"}, platform=platform)
+        with patch("services.messenger_service.get_facebook_lead", return_value=lead):
+            handle_user_message(self._make_messaging(), {"id": "p1"}, platform=platform)
         assert mock_reply.called is chat_called
         # The customer's message is saved either way; the chat's answer only when the chat ran.
         assert mock_save.call_count == (2 if chat_called else 1)
@@ -1475,24 +1479,37 @@ class TestLeadIdLookup:
 
         assert get_facebook_lead("meta-user-1", "company-1", "page-1", "messenger") == ("lead-2", False)
         cursor.execute.assert_called_once_with(
-            _FACEBOOK_LEAD_SQL, ("messenger", "meta-user-1", "page-1", "meta-user-1", "company-1"))
+            _FACEBOOK_LEAD_SQL, ("company-1", "messenger", "meta-user-1", "page-1", "meta-user-1", "company-1"))
         # The chat connected with "Connect Messenger" (communication_associations) wins over the lead's Facebook id.
         assert _FACEBOOK_LEAD_SQL.index("communication_associations") < _FACEBOOK_LEAD_SQL.index("facebook_user_id")
-        assert "ORDER BY priority LIMIT 1" in _FACEBOOK_LEAD_SQL
+        # The lead's id field for either channel, as the CRM connects chats.
+        assert "%s IN (facebook_user_id, instagram_user_id)" in _FACEBOOK_LEAD_SQL
+        assert "ORDER BY m.priority LIMIT 1" in _FACEBOOK_LEAD_SQL
+
+    def test_facebook_lookup_checks_every_chat_switch(self):
+        from db.rds_client import _FACEBOOK_LEAD_SQL
+
+        # System, company, rep (or unassigned leads) and lead: the chat answers only when all are on.
+        for switch in ("'messenger_chat.system'", "companies c", "'messenger_chat.unassigned'", "users u",
+                       "m.messenger_chat_enabled"):
+            assert switch in _FACEBOOK_LEAD_SQL
+        # Only leads created from the chat's start get it.
+        assert "m.created_at >= TIMESTAMPTZ '2026-12-11 10:30 America/New_York'" in _FACEBOOK_LEAD_SQL
 
     @patch("db.rds_client._get_connection")
-    def test_facebook_lookup_needs_company_or_page(self, mock_connection):
+    def test_facebook_lookup_without_lead_turns_chat_off(self, mock_connection):
         from db.rds_client import get_facebook_lead
 
-        assert get_facebook_lead("meta-user-1", None) == (None, True)
-        mock_connection.assert_not_called()
-
-    @patch("db.rds_client._get_connection")
-    def test_facebook_lookup_without_lead_keeps_chat_on(self, mock_connection):
-        from db.rds_client import get_facebook_lead
-
+        # The chat's replies come back empty without a lead, so it is not called.
         mock_connection.return_value.cursor.return_value.__enter__.return_value.fetchone.return_value = None
-        assert get_facebook_lead("meta-user-1", "company-1") == (None, True)
+        assert get_facebook_lead("meta-user-1", None, "page-1") == (None, False)
+
+    @patch("db.rds_client._get_connection")
+    def test_facebook_lookup_error_turns_chat_off(self, mock_connection):
+        from db.rds_client import get_facebook_lead
+
+        mock_connection.side_effect = RuntimeError("down")
+        assert get_facebook_lead("meta-user-1", "company-1") == (None, False)
 
 
 # ═══════════════════════════════════════════════════════════════════════

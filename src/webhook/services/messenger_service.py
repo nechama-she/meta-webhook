@@ -159,12 +159,13 @@ def handle_user_message(messaging: dict, entry: dict, platform: str = "messenger
         },
     )
 
-    # 3. Call chat API (dry run – save reply but don't send to client), unless the lead's chat switch is off in the CRM
-    if platform == "messenger" and not chat_enabled:
-        print(f"Chat API skipped: Messenger chat is off for lead {lead_id}")
+    # 3. Call chat API (dry run – save reply but don't send to client), only for a lead whose chat switches are all on
+    # in the CRM (Messenger and Instagram alike)
+    if not chat_enabled:
+        print(f"Chat API skipped: chat is off for lead {lead_id}")
         return
     print("Step 3: Calling chat API...")
-    chat_user_id = f"{lead_id}_{sender_id}" if lead_id else sender_id
+    chat_user_id = f"{lead_id}_{sender_id}"
     answer = chat_reply(chat_user_id, text, "messenger")
     if answer:
         save_message(
