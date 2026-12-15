@@ -263,28 +263,74 @@ def _fetch_leadgen_forms(page_id: str, token: str) -> list[dict]:
     return forms
 
 
-def get_leadgen_forms(page_id: str, page_name: str = "") -> list[dict]:
-    """Return only **active** leadgen forms for *page_id*."""
-    page_label = f"{page_id} ({page_name})" if page_name else page_id
-    token = get_page_token(page_id)
+# ── Lead poll fallback ────────────────────────────────────────────────
+# Lead poll only: when the main token can't read a page (it doesn't have the page, or Facebook refuses it), the poll
+# reads the page's forms and leads with the page's sending token, saved by hand in Parameter Store
+# (/meta-webhook/messenger-send-token/<page id>). Read only, never written or deleted; nothing else here uses it.
+
+FALLBACK_TOKEN_SSM_PREFIX = "/meta-webhook/messenger-send-token/"
+# Pages the main token doesn't have, until when: so one poll run asks /me/accounts once per page, not once per form.
+_MAIN_MISSING_SECONDS = 600
+_main_missing_until: dict[str, float] = {}
+
+
+def _main_page_token(page_id: str) -> str:
+    """The main page token (get_page_token). Raises when the main token doesn't have the page."""
+    import time
+    if _main_missing_until.get(page_id, 0) > time.time():
+        raise ValueError(f"Page token not found for page_id={page_id}")
     try:
-        forms = _fetch_leadgen_forms(page_id, token)
-    except urllib.error.HTTPError as exc:
-        if _is_token_error(exc):
-            _invalidate_page_token(page_id)
-            token = get_page_token(page_id)
-            try:
-                forms = _fetch_leadgen_forms(page_id, token)
-            except Exception as exc2:
-                print(f"Error fetching leadgen forms for page {page_label}: {repr(exc2)}")
-                return []
-        else:
-            body = exc.read().decode("utf-8", "ignore")
-            print(f"Error fetching leadgen forms for page {page_label}: HTTP {exc.code} {body}")
-            return []
+        return get_page_token(page_id)
+    except ValueError:
+        _main_missing_until[page_id] = time.time() + _MAIN_MISSING_SECONDS
+        raise
+
+
+def _fallback_page_token(page_id: str, page_label: str) -> str:
+    """The page's sending token from Parameter Store, read live; empty when none is saved or it can't be read."""
+    import os
+    import boto3
+    name = f"{FALLBACK_TOKEN_SSM_PREFIX}{page_id}"
+    try:
+        token = boto3.client("ssm", region_name=os.environ.get("AWS_REGION", "us-east-1")).get_parameter(
+            Name=name, WithDecryption=True)["Parameter"]["Value"].strip()
     except Exception as exc:
-        print(f"Error fetching leadgen forms for page {page_label}: {repr(exc)}")
-        return []
+        print(f"Lead poll: no fallback token for page {page_label} ({name}): {repr(exc)}")
+        return ""
+    if token:
+        print(f"Lead poll: the main token can't read page {page_label}, using the fallback token ({name})")
+    return token
+
+
+def _main_leadgen_forms(page_id: str) -> list[dict]:
+    """Active forms with the main token; a refused token is fetched again once. Raises when it doesn't work."""
+    token = _main_page_token(page_id)
+    try:
+        return _fetch_leadgen_forms(page_id, token)
+    except urllib.error.HTTPError as exc:
+        if not _is_token_error(exc):
+            raise
+        _invalidate_page_token(page_id)
+        return _fetch_leadgen_forms(page_id, _main_page_token(page_id))
+
+
+def get_leadgen_forms(page_id: str, page_name: str = "") -> list[dict]:
+    """Return only **active** leadgen forms for *page_id*. Lead poll only: the main token first, then the fallback."""
+    page_label = f"{page_id} ({page_name})" if page_name else page_id
+    try:
+        forms = _main_leadgen_forms(page_id)
+    except Exception as exc:
+        detail = exc.read().decode("utf-8", "ignore") if isinstance(exc, urllib.error.HTTPError) else repr(exc)
+        print(f"Error fetching leadgen forms for page {page_label}: {detail}")
+        token = _fallback_page_token(page_id, page_label)
+        if not token:
+            return []
+        try:
+            forms = _fetch_leadgen_forms(page_id, token)
+        except Exception as exc2:
+            detail = exc2.read().decode("utf-8", "ignore") if isinstance(exc2, urllib.error.HTTPError) else repr(exc2)
+            print(f"Error fetching leadgen forms for page {page_label} with the fallback token: {detail}")
+            return []
     print(f"Found {len(forms)} active leadgen forms for page {page_label}")
     return forms
 
@@ -314,37 +360,52 @@ def _fetch_form_leads(form_id: str, filtering: str, token: str, fields: str = _L
     return leads
 
 
+class _TokenRefused(Exception):
+    """Facebook refused the token itself."""
+
+
+def _form_leads(form_id: str, filtering: str, token: str) -> list[dict]:
+    """Leads with this token; when Facebook refuses the campaign/adset/ad fields (not the token), again without them."""
+    try:
+        return _fetch_form_leads(form_id, filtering, token)
+    except urllib.error.HTTPError as exc:
+        body = exc.read().decode("utf-8", "ignore")
+        if _is_token_error(exc, body):
+            raise _TokenRefused(f"HTTP {exc.code} {body}") from exc
+        print(f"Error fetching leads from form {form_id}: HTTP {exc.code} {body}")
+        leads = _fetch_form_leads(form_id, filtering, token, fields=_BASE_LEAD_FIELDS)
+        print(f"Fetched leads from form {form_id} without campaign fields")
+        return leads
+
+
+def _main_form_leads(form_id: str, page_id: str, filtering: str) -> list[dict]:
+    """Leads with the main token; a refused token is fetched again once. Raises when it doesn't work."""
+    try:
+        return _form_leads(form_id, filtering, _main_page_token(page_id))
+    except _TokenRefused:
+        _invalidate_page_token(page_id)
+        return _form_leads(form_id, filtering, _main_page_token(page_id))
+
+
 def get_form_leads(form_id: str, page_id: str, since_timestamp: int, until_timestamp: int) -> list[dict]:
-    """Pull leads created after *since_timestamp* and before *until_timestamp* from a single form."""
-    token = get_page_token(page_id)
+    """Pull leads created after *since_timestamp* and before *until_timestamp* from a single form. Lead poll only: the
+    main token first, then the fallback."""
     filters = [
         {"field": "time_created", "operator": "GREATER_THAN", "value": since_timestamp},
         {"field": "time_created", "operator": "LESS_THAN", "value": until_timestamp},
     ]
     filtering = json.dumps(filters)
     try:
-        leads = _fetch_form_leads(form_id, filtering, token)
-    except urllib.error.HTTPError as exc:
-        if _is_token_error(exc):
-            _invalidate_page_token(page_id)
-            token = get_page_token(page_id)
-            try:
-                leads = _fetch_form_leads(form_id, filtering, token)
-            except Exception as exc2:
-                print(f"Error fetching leads from form {form_id}: {repr(exc2)}")
-                return []
-        else:
-            body = exc.read().decode("utf-8", "ignore")
-            print(f"Error fetching leads from form {form_id}: HTTP {exc.code} {body}")
-            # Facebook may refuse the campaign/adset/ad fields: retry without them.
-            try:
-                leads = _fetch_form_leads(form_id, filtering, token, fields=_BASE_LEAD_FIELDS)
-                print(f"Fetched leads from form {form_id} without campaign fields")
-            except Exception as exc2:
-                print(f"Error fetching leads from form {form_id} (basic fields): {repr(exc2)}")
-                return []
+        leads = _main_form_leads(form_id, page_id, filtering)
     except Exception as exc:
         print(f"Error fetching leads from form {form_id}: {repr(exc)}")
-        return []
+        token = _fallback_page_token(page_id, page_id)
+        if not token:
+            return []
+        try:
+            leads = _form_leads(form_id, filtering, token)
+        except Exception as exc2:
+            print(f"Error fetching leads from form {form_id} with the fallback token: {repr(exc2)}")
+            return []
     print(f"Pulled {len(leads)} leads from form {form_id} (since {since_timestamp})")
     return leads
