@@ -1149,7 +1149,12 @@ class TestMessengerService:
 
     @pytest.fixture(autouse=True)
     def _env(self):
-        with patch.dict(os.environ, ENV_VARS):
+        # No database or CRM here: every webhook event is new, and the CRM sends the chat's reply as message m-out.
+        with patch.dict(os.environ, ENV_VARS), \
+                patch("services.messenger_service.try_claim_dedupe_key", return_value=True) as claim, \
+                patch("services.messenger_service.post_chat_reply",
+                      return_value={"status": "sent", "message_id": "m-out", "reason": None}) as crm:
+            self.claim, self.post_chat_reply = claim, crm
             yield
 
     def _make_messaging(self, text="hello", mid="m1", sender="u1", ts=1000):
@@ -1180,9 +1185,14 @@ class TestMessengerService:
     def test_user_message_generates_reply_and_saves(self, mock_save, mock_reply, mock_lead):
         from services.messenger_service import handle_user_message
         handle_user_message(self._make_messaging(), {"id": "p1"})
-        # Saves user message + AI answer = 2 calls
-        assert mock_save.call_count == 2
+        # The customer's message is saved here; the chat's answer goes to the CRM, which sends and saves it.
+        assert mock_save.call_count == 1
         mock_reply.assert_called_once_with("lead-1_u1", "hello", "messenger")
+        self.post_chat_reply.assert_called_once_with({"lead_id": "lead-1", "platform": "messenger", "user_id": "u1",
+                                                      "page_id": "p1", "text": "AI reply", "ai_error": "",
+                                                      "reply_to": "m1", "timestamp": 1000})
+        # The echo of the reply the CRM sent is not saved again.
+        self.claim.assert_any_call("messenger:echo:messenger:u1:m-out")
 
     @pytest.mark.parametrize("text, company, skip", [
         ("move size: storage", None, True),
@@ -1209,15 +1219,17 @@ class TestMessengerService:
     @patch("meta_api.send_messenger_message")
     @patch("services.messenger_service.chat_reply", return_value="AI reply")
     @patch("services.messenger_service.save_message")
-    def test_ai_reply_not_sent_to_client(self, mock_save, mock_reply, mock_send, mock_lead):
+    def test_a_reply_the_crm_did_not_send_claims_no_echo(self, mock_save, mock_reply, mock_send, mock_lead):
         from services.messenger_service import handle_user_message
+        self.post_chat_reply.return_value = {"status": "not_sent", "message_id": None, "reason": "The chat is off for this lead"}
         handle_user_message(self._make_messaging(text="just chatting"), {"id": "p1"})
-        # AI reply saved but NOT sent to client
+        # Nothing is sent from here; the CRM saved the reply as not sent, so no echo is expected.
         mock_send.assert_not_called()
-        assert mock_save.call_count == 2
+        assert mock_save.call_count == 1
+        assert not any(call.args[0].startswith("messenger:echo:") for call in self.claim.call_args_list)
 
     @pytest.mark.parametrize("platform", ["messenger", "instagram"])
-    @pytest.mark.parametrize("lead, chat_called", [(("lead-1", True), True), (("lead-1", False), False),
+    @pytest.mark.parametrize("lead, chat_called", [(("lead-1", True), True), (("lead-1", False), True),
                                                    ((None, False), False)])
     @patch("services.messenger_service.run_pipeline")
     @patch("services.messenger_service.chat_reply", return_value="AI reply")
@@ -1227,9 +1239,22 @@ class TestMessengerService:
         from services.messenger_service import handle_user_message
         with patch("services.messenger_service.get_facebook_lead", return_value=lead):
             handle_user_message(self._make_messaging(), {"id": "p1"}, platform=platform)
+        # The chat answers every lead (the CRM decides by the switches whether it is sent); a chat with no lead gets
+        # no answer. Only the customer's message is saved here.
         assert mock_reply.called is chat_called
-        # The customer's message is saved either way; the chat's answer only when the chat ran.
-        assert mock_save.call_count == (2 if chat_called else 1)
+        assert self.post_chat_reply.called is chat_called
+        if chat_called:
+            assert self.post_chat_reply.call_args[0][0]["platform"] == platform
+        assert mock_save.call_count == 1
+
+    @patch("services.messenger_service.get_facebook_lead", return_value=("lead-1", True))
+    @patch("services.messenger_service.chat_reply", return_value="error: CHAT_API_KEY is not configured")
+    @patch("services.messenger_service.save_message")
+    def test_the_ai_failing_is_handed_over_as_its_error_never_as_a_reply(self, mock_save, mock_reply, mock_lead):
+        from services.messenger_service import handle_user_message
+        handle_user_message(self._make_messaging(), {"id": "p1"})
+        sent = self.post_chat_reply.call_args[0][0]
+        assert (sent["text"], sent["ai_error"]) == ("", "CHAT_API_KEY is not configured")
 
     @patch("services.messenger_service.save_message")
     def test_empty_message_skipped(self, mock_save):

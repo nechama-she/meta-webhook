@@ -414,3 +414,26 @@ def sync_smartmoving_documents(smartmoving_id: str) -> bool:
         timeout=20,
     )
     return resp is not None
+
+
+def post_chat_reply(payload: dict) -> dict | None:
+    """The chat's reply to a customer's Messenger or Instagram message, handed to the CRM (POST
+    /api/meta/messenger/chat-reply): the CRM sends it when every chat switch is on and saves it with whether it was
+    sent. Returns the CRM's answer ({status, message_id, reason}), or None when the CRM could not be reached. Asking
+    again is safe: the CRM answers each customer message once."""
+    global _admin_token_cache
+
+    if not _BASE_URL:
+        return None
+    url = f"{_BASE_URL.rstrip('/')}/api/meta/messenger/chat-reply"
+    body = json.dumps(payload).encode("utf-8")
+    for attempt in range(2):
+        token = (_admin_token_cache if attempt == 0 else None) or _login()
+        if not token:
+            return None
+        resp = request(url, method="POST", body=body, timeout=25,
+                       headers={"Content-Type": "application/json", "Authorization": f"Bearer {token}"})
+        if isinstance(resp, dict):
+            return resp
+        _admin_token_cache = None  # Expired, maybe: sign in again and ask once more.
+    return None
