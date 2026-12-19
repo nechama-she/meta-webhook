@@ -1,10 +1,10 @@
-"""Messenger inbound-message handling. It sends nothing to the client: the welcome message is the CRM's."""
+"""Messenger inbound-message handling. It sends nothing to the client itself: the welcome message is the CRM's, and the
+chat's reply is handed to the CRM, which sends it."""
 
 import re
-import uuid
 
 from ai import chat_reply
-from crm.moving_crm import get_company
+from crm.moving_crm import get_company, post_chat_reply
 from db import try_claim_dedupe_key, save_sender_info
 from db.rds_client import get_facebook_lead
 from pipeline import run_pipeline
@@ -159,24 +159,22 @@ def handle_user_message(messaging: dict, entry: dict, platform: str = "messenger
         },
     )
 
-    # 3. Call chat API (dry run – save reply but don't send to client), only for a lead whose chat switches are all on
-    # in the CRM (Messenger and Instagram alike)
-    if not chat_enabled:
-        print(f"Chat API skipped: chat is off for lead {lead_id}")
+    # 3. The chat's reply, handed to the CRM: the CRM sends it when every chat switch is on (Messenger and Instagram
+    # alike) and saves it either way, with whether it was sent and why not. A chat with no lead gets none.
+    if not lead_id:
+        print("Chat API skipped: no lead for this chat")
         return
     print("Step 3: Calling chat API...")
-    chat_user_id = f"{lead_id}_{sender_id}"
-    answer = chat_reply(chat_user_id, text, "messenger")
-    if answer:
-        save_message(
-            user_id=sender_id,
-            message_id=str(uuid.uuid4()),
-            text=answer,
-            platform=platform,
-            page_id=page_id,
-            timestamp=int(messaging.get("timestamp", 0)) + 1,
-            role="assistant",
-        )
-        print(f"Chat API answer (not sent): {answer!r}")
-    else:
+    answer = chat_reply(f"{lead_id}_{sender_id}", text, "messenger")
+    if not answer:
         print("Chat API returned no answer")
+        return
+    # The chat API answers "error: ..." when it fails: never sent, the CRM shows it as the reason.
+    failed = answer.startswith("error: ")
+    result = post_chat_reply({"lead_id": lead_id, "platform": platform, "user_id": sender_id, "page_id": page_id,
+                              "text": "" if failed else answer, "ai_error": answer[len("error: "):] if failed else "",
+                              "reply_to": mid, "timestamp": int(messaging.get("timestamp", 0))})
+    print(f"Chat reply handed to the CRM: {result}")
+    # Meta echoes what the page sends: the CRM saved the reply already, so its echo is not saved again as a sales message.
+    if result and result.get("message_id"):
+        try_claim_dedupe_key(f"messenger:echo:{platform}:{sender_id}:{result['message_id']}")
