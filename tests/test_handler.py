@@ -1240,11 +1240,11 @@ class TestMessengerService:
         with patch("services.messenger_service.get_facebook_lead", return_value=lead):
             handle_user_message(self._make_messaging(), {"id": "p1"}, platform=platform)
         # The chat answers every lead (the CRM decides by the switches whether it is sent); a chat with no lead gets
-        # no answer. Only the customer's message is saved here.
+        # no AI answer, but is still handed to the CRM, which saves why. Only the customer's message is saved here.
         assert mock_reply.called is chat_called
-        assert self.post_chat_reply.called is chat_called
-        if chat_called:
-            assert self.post_chat_reply.call_args[0][0]["platform"] == platform
+        sent = self.post_chat_reply.call_args[0][0]
+        assert sent["platform"] == platform
+        assert sent["lead_id"] == (lead[0] if chat_called else None)
         assert mock_save.call_count == 1
 
     @patch("services.messenger_service.get_facebook_lead", return_value=("lead-1", True))
@@ -1286,6 +1286,45 @@ class TestMessengerService:
         assert mock_save.call_args.kwargs["text"] == ""
         assert mock_save.call_args.kwargs["attachments"] == attachments
         mock_reply.assert_not_called()
+        # Still handed to the CRM, which shows why the AI did not answer.
+        sent = self.post_chat_reply.call_args[0][0]
+        assert (sent["text"], sent["ai_error"]) == ("", "The customer sent only an attachment, which the AI does not read")
+
+    @patch("services.messenger_service.run_pipeline")
+    @patch("services.messenger_service.chat_reply")
+    @patch("services.messenger_service.save_message")
+    def test_a_failed_lead_lookup_is_handed_over_as_the_reason(self, mock_save, mock_reply, mock_pipeline):
+        from services.messenger_service import handle_user_message
+        with patch("services.messenger_service.get_facebook_lead", side_effect=RuntimeError("db down")):
+            handle_user_message(self._make_messaging(), {"id": "p1"})
+        mock_reply.assert_not_called()
+        mock_pipeline.assert_called_once()
+        sent = self.post_chat_reply.call_args[0][0]
+        assert sent["lead_id"] is None
+        assert sent["ai_error"] == "meta-webhook could not look up the chat's lead (RuntimeError('db down'))"
+
+    @pytest.mark.parametrize("reply, error", [("", "the chat API returned an empty answer"),
+                                              (RuntimeError("boom"), "the chat API call failed (RuntimeError('boom'))")])
+    @patch("services.messenger_service.get_facebook_lead", return_value=("lead-1", True))
+    @patch("services.messenger_service.run_pipeline")
+    @patch("services.messenger_service.save_message")
+    def test_an_empty_or_failed_ai_answer_is_handed_over_as_the_reason(self, mock_save, mock_pipeline, mock_lead,
+                                                                      reply, error):
+        from services.messenger_service import handle_user_message
+        kwargs = {"side_effect": reply} if isinstance(reply, Exception) else {"return_value": reply}
+        with patch("services.messenger_service.chat_reply", **kwargs):
+            handle_user_message(self._make_messaging(), {"id": "p1"})
+        sent = self.post_chat_reply.call_args[0][0]
+        assert (sent["lead_id"], sent["text"], sent["ai_error"]) == ("lead-1", "", error)
+
+    @patch("services.messenger_service.get_facebook_lead", return_value=("lead-1", True))
+    @patch("services.messenger_service.run_pipeline", side_effect=RuntimeError("pipeline"))
+    @patch("services.messenger_service.chat_reply", return_value="AI reply")
+    @patch("services.messenger_service.save_message")
+    def test_a_failing_pipeline_does_not_stop_the_reply(self, mock_save, mock_reply, mock_pipeline, mock_lead):
+        from services.messenger_service import handle_user_message
+        handle_user_message(self._make_messaging(), {"id": "p1"})
+        assert self.post_chat_reply.call_args[0][0]["text"] == "AI reply"
 
 
 class TestChatApi:
@@ -1530,11 +1569,12 @@ class TestLeadIdLookup:
         assert get_facebook_lead("meta-user-1", None, "page-1") == (None, False)
 
     @patch("db.rds_client._get_connection")
-    def test_facebook_lookup_error_turns_chat_off(self, mock_connection):
+    def test_facebook_lookup_error_is_raised_not_taken_for_no_lead(self, mock_connection):
         from db.rds_client import get_facebook_lead
 
         mock_connection.side_effect = RuntimeError("down")
-        assert get_facebook_lead("meta-user-1", "company-1") == (None, False)
+        with pytest.raises(RuntimeError):
+            get_facebook_lead("meta-user-1", "company-1")
 
 
 # ═══════════════════════════════════════════════════════════════════════
