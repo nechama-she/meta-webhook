@@ -151,10 +151,11 @@ def get_facebook_lead(
             row = cur.fetchone()
             return (str(row[0]), row[1] is True) if row else (None, False)
     except Exception as exc:
+        # Raised, not "no lead": the chat shows that the lookup failed, and why.
         print(f"RDS lead_id lookup error: {repr(exc)}")
         global _conn
         _conn = None
-        return None, False
+        raise
 
 
 def get_lead_id_by_phone(phone: str, company_id: str | None) -> str | None:
