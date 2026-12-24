@@ -138,47 +138,43 @@ def handle_user_message(messaging: dict, entry: dict, platform: str = "messenger
 
     # 2. The chat's reply, handed to the CRM: the CRM sends it when every chat switch is on (Messenger and Instagram
     # alike) and saves it either way, with whether it was sent and why not. Every customer message is handed over, so
-    # the chat always shows the reply or why there is none: no lead, an attachment only, or anything here failing.
+    # the chat always shows the reply or why there is none: no lead, or anything here failing.
     lead_id, error, answer = None, "", ""
-    if not text:
-        print("User attachment saved; chat and text pipelines skipped")
-        error = "The customer sent only an attachment, which the AI does not read"
-    else:
-        company = None
+    company = None
+    try:
+        company = get_company(page_id)
+        lead_id, chat_enabled = get_facebook_lead(sender_id, (company or {}).get("id"), page_id, platform)
+        print(f"Lead lookup: lead_id={lead_id} chat_enabled={chat_enabled}")
+    except Exception as exc:  # noqa: BLE001 - shown on the reply
+        error = f"meta-webhook could not look up the chat's lead ({exc!r})"
+    try:
+        # 1b. Cache sender contact info for leadgen lookup
+        _cache_sender_info(sender_id, text)
+        # 1c. Run messenger_message pipeline (SmartMoving note, etc.); the lead form's answers skip follow-ups.
+        run_pipeline(
+            "messenger_message",
+            {
+                "sender_id": sender_id,
+                "text": text,
+                "direction": "user",
+                "platform": platform,
+                "skip_followup": _is_lead_form_answer(text, company),
+            },
+        )
+    except Exception as exc:  # noqa: BLE001 - the pipeline never stops the reply
+        print(f"messenger_message pipeline error: {exc!r}")
+    if lead_id and not error:
+        print("Step 3: Calling chat API...")
         try:
-            company = get_company(page_id)
-            lead_id, chat_enabled = get_facebook_lead(sender_id, (company or {}).get("id"), page_id, platform)
-            print(f"Lead lookup: lead_id={lead_id} chat_enabled={chat_enabled}")
+            answer = (chat_reply(f"{lead_id}_{sender_id}", text, "messenger") or "").strip()
         except Exception as exc:  # noqa: BLE001 - shown on the reply
-            error = f"meta-webhook could not look up the chat's lead ({exc!r})"
-        try:
-            # 1b. Cache sender contact info for leadgen lookup
-            _cache_sender_info(sender_id, text)
-            # 1c. Run messenger_message pipeline (SmartMoving note, etc.); the lead form's answers skip follow-ups.
-            run_pipeline(
-                "messenger_message",
-                {
-                    "sender_id": sender_id,
-                    "text": text,
-                    "direction": "user",
-                    "platform": platform,
-                    "skip_followup": _is_lead_form_answer(text, company),
-                },
-            )
-        except Exception as exc:  # noqa: BLE001 - the pipeline never stops the reply
-            print(f"messenger_message pipeline error: {exc!r}")
-        if lead_id and not error:
-            print("Step 3: Calling chat API...")
-            try:
-                answer = (chat_reply(f"{lead_id}_{sender_id}", text, "messenger") or "").strip()
-            except Exception as exc:  # noqa: BLE001 - shown on the reply
-                answer = f"error: the chat API call failed ({exc!r})"
-            if not answer:
-                error = "the chat API returned an empty answer"
-            elif answer.startswith("error: "):
-                error, answer = answer[len("error: "):], ""
-        elif not error:
-            print("Chat API skipped: no lead for this chat")
+            answer = f"error: the chat API call failed ({exc!r})"
+        if not answer:
+            error = "the chat API returned an empty answer"
+        elif answer.startswith("error: "):
+            error, answer = answer[len("error: "):], ""
+    elif not error:
+        print("Chat API skipped: no lead for this chat")
     result = post_chat_reply({"lead_id": lead_id, "platform": platform, "user_id": sender_id, "page_id": page_id,
                               "text": answer, "ai_error": error, "reply_to": mid,
                               "timestamp": int(messaging.get("timestamp", 0))})

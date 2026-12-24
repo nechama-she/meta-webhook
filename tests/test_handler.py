@@ -1263,9 +1263,10 @@ class TestMessengerService:
         handle_user_message(messaging, {"id": "p1"})
         mock_save.assert_not_called()
 
-    @patch("services.messenger_service.chat_reply")
+    @patch("services.messenger_service.get_facebook_lead", return_value=("lead-1", True))
+    @patch("services.messenger_service.chat_reply", return_value="Got it")
     @patch("services.messenger_service.save_message")
-    def test_attachment_is_preserved_without_calling_chat(self, mock_save, mock_reply):
+    def test_an_attachment_alone_is_saved_and_asks_the_chat(self, mock_save, mock_reply, mock_lead):
         from services.messenger_service import handle_user_message
 
         attachments = [
@@ -1285,10 +1286,9 @@ class TestMessengerService:
         mock_save.assert_called_once()
         assert mock_save.call_args.kwargs["text"] == ""
         assert mock_save.call_args.kwargs["attachments"] == attachments
-        mock_reply.assert_not_called()
-        # Still handed to the CRM, which shows why the AI did not answer.
+        mock_reply.assert_called_once_with("lead-1_u1", "", "messenger")
         sent = self.post_chat_reply.call_args[0][0]
-        assert (sent["text"], sent["ai_error"]) == ("", "The customer sent only an attachment, which the AI does not read")
+        assert (sent["lead_id"], sent["text"], sent["ai_error"]) == ("lead-1", "Got it", "")
 
     @patch("services.messenger_service.run_pipeline")
     @patch("services.messenger_service.chat_reply")
