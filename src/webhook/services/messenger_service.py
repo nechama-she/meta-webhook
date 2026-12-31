@@ -103,6 +103,12 @@ def handle_echo(messaging: dict, entry: dict, platform: str = "messenger") -> No
     )
 
 
+def _attachment_links(attachments: list[dict]) -> list[str]:
+    """The files' links, as saved with the message: the CRM finds a file by its link. A shared location has none."""
+    links = [str((item.get("payload") or {}).get("url") or item.get("url") or "").strip() for item in attachments]
+    return [link for link in links if link]
+
+
 def handle_user_message(messaging: dict, entry: dict, platform: str = "messenger") -> None:
     """Process an inbound user message - save, classify, reply."""
     sender_id = messaging["sender"]["id"]
@@ -166,7 +172,7 @@ def handle_user_message(messaging: dict, entry: dict, platform: str = "messenger
     if lead_id and not error:
         print("Step 3: Calling chat API...")
         try:
-            answer = (chat_reply(f"{lead_id}_{sender_id}", text, "messenger") or "").strip()
+            answer = (chat_reply(f"{lead_id}_{sender_id}", text, "messenger", _attachment_links(attachments)) or "").strip()
         except Exception as exc:  # noqa: BLE001 - shown on the reply
             answer = f"error: the chat API call failed ({exc!r})"
         if not answer:
