@@ -7,8 +7,12 @@ import urllib.error
 from ai.config import CHAT_API_KEY, CHAT_API_URL
 
 
-def generate_reply(user_id: str, message: str, channel: str = "messenger") -> str | None:
-    """Return the chat reply, or a persistable ``error: ...`` description."""
+def generate_reply(user_id: str, message: str, channel: str = "messenger",
+                   attachments: list[str] | None = None) -> str | None:
+    """Return the chat reply, or a persistable ``error: ...`` description.
+
+    attachments: the links of the message's files; the chat sends back to the CRM the ones to make the report of.
+    """
     if not CHAT_API_URL:
         error = "error: CHAT_API_URL is not configured"
         print(f"Chat API: {error}")
@@ -23,6 +27,8 @@ def generate_reply(user_id: str, message: str, channel: str = "messenger") -> st
         "message": message,
         "channel": channel,
     }
+    if attachments:
+        payload["attachments"] = attachments
     req = urllib.request.Request(
         CHAT_API_URL,
         data=json.dumps(payload).encode("utf-8"),

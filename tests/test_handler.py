@@ -1187,7 +1187,7 @@ class TestMessengerService:
         handle_user_message(self._make_messaging(), {"id": "p1"})
         # The customer's message is saved here; the chat's answer goes to the CRM, which sends and saves it.
         assert mock_save.call_count == 1
-        mock_reply.assert_called_once_with("lead-1_u1", "hello", "messenger")
+        mock_reply.assert_called_once_with("lead-1_u1", "hello", "messenger", [])
         self.post_chat_reply.assert_called_once_with({"lead_id": "lead-1", "platform": "messenger", "user_id": "u1",
                                                       "page_id": "p1", "text": "AI reply", "ai_error": "",
                                                       "reply_to": "m1", "timestamp": 1000})
@@ -1273,7 +1273,8 @@ class TestMessengerService:
             {
                 "type": "location",
                 "payload": {"coordinates": {"lat": 40.7, "long": -74.0}},
-            }
+            },
+            {"type": "image", "payload": {"url": "https://cdn.example/kitchen.jpg"}},
         ]
         messaging = {
             "sender": {"id": "u1"},
@@ -1286,7 +1287,7 @@ class TestMessengerService:
         mock_save.assert_called_once()
         assert mock_save.call_args.kwargs["text"] == ""
         assert mock_save.call_args.kwargs["attachments"] == attachments
-        mock_reply.assert_called_once_with("lead-1_u1", "", "messenger")
+        mock_reply.assert_called_once_with("lead-1_u1", "", "messenger", ["https://cdn.example/kitchen.jpg"])
         sent = self.post_chat_reply.call_args[0][0]
         assert (sent["lead_id"], sent["text"], sent["ai_error"]) == ("lead-1", "Got it", "")
 
@@ -1358,6 +1359,22 @@ class TestChatApi:
 
         request = mock_urlopen.call_args.args[0]
         assert request.get_header("X-api-key") == "test-meta-key"
+
+    @patch("ai.providers.chat_api.urllib.request.urlopen")
+    def test_request_has_the_file_links_only_when_there_are_files(self, mock_urlopen):
+        from ai.providers import chat_api
+
+        mock_urlopen.return_value.__enter__.return_value.read.return_value = b'{"response": "Hi"}'
+        with patch.object(chat_api, "CHAT_API_URL", "https://chat.example/api/chat"), patch.object(
+            chat_api, "CHAT_API_KEY", "test-meta-key"
+        ):
+            chat_api.generate_reply("u1", "", "messenger", ["https://cdn.example/kitchen.jpg"])
+            chat_api.generate_reply("u1", "hello", "messenger", [])
+        sent = [json.loads(call.args[0].data) for call in mock_urlopen.call_args_list]
+        assert sent == [
+            {"user_id": "u1", "message": "", "channel": "messenger", "attachments": ["https://cdn.example/kitchen.jpg"]},
+            {"user_id": "u1", "message": "hello", "channel": "messenger"},
+        ]
 
     @patch("ai.providers.chat_api.urllib.request.urlopen")
     def test_http_error_is_returned_for_persistence(self, mock_urlopen):
